@@ -1,4 +1,4 @@
-FROM node:26.13.1-bookworm-slim AS node
+FROM node:26.14.0-bookworm-slim AS node
 FROM voicevox/voicevox_engine:cpu-0.25.2
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY apps/voice/src /app/src
