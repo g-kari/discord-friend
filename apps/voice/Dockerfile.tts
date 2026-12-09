@@ -1,5 +1,10 @@
 FROM node:26.14.0-bookworm-slim AS node
 FROM voicevox/voicevox_engine:cpu-0.25.2
+# Node 25+ official Linux binaries require libatomic; copying only node drops that dependency.
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY apps/voice/src /app/src
 COPY apps/voice/package.json /app/package.json
