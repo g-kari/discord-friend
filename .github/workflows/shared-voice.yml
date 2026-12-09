@@ -47,6 +47,12 @@ jobs:
           docker run -d --name voice-tts-test --network none -e "VOICE_DEADLINE=$deadline" voice-tts-test
           trap 'docker rm -f voice-tts-test >/dev/null 2>&1 || true' EXIT
           for attempt in $(seq 1 60); do
+            running=$(docker inspect --format '{{.State.Running}}' voice-tts-test)
+            if [ "$running" != true ]; then
+              docker inspect --format 'tts stopped: exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' voice-tts-test
+              docker logs voice-tts-test 2>&1 | grep -E '^voice_tts_child_exit role=(engine|adapter|deadline|unknown) status=[0-9]+$' || true
+              exit 1
+            fi
             if docker exec -e "VOICE_TEST_ATTEMPT=$attempt" -e "VOICE_TEST_SHA=$GITHUB_SHA" voice-tts-test node --input-type=module -e '
               import {readFileSync} from "node:fs";
               const numeric = value => /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
