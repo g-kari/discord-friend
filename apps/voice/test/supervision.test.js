@@ -51,7 +51,10 @@ async function supervisedRun(apiSource, extraEnv = {}, { engineSource = idleEngi
     MOCK_ENGINE: `import {writeFileSync} from "node:fs"; writeFileSync(process.env.PID_FILE, String(process.pid)); ${engineSource}`,
     MOCK_API: `import {writeFileSync} from "node:fs"; writeFileSync(process.env.READY_FILE, String(process.pid)); ${apiSource}`,
     VOICE_DEADLINE: new Date(Date.now() + 2000).toISOString(), ...extraEnv,
-  }, stdio: 'ignore' });
+  }, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => { stderr += chunk; });
   const startedAt = Date.now();
   let enginePid; let exited = false;
   const outcome = new Promise((resolve, reject) => {
@@ -81,7 +84,7 @@ async function supervisedRun(apiSource, extraEnv = {}, { engineSource = idleEngi
       assert(result.stoppedAt >= deadline - 50, 'supervisor exited before the absolute deadline');
       assert(result.stoppedAt <= deadline + 750, 'supervisor exceeded the absolute deadline tolerance');
     }
-    return { ...result, elapsed: result.stoppedAt - startedAt };
+    return { ...result, elapsed: result.stoppedAt - startedAt, stderr };
   } finally {
     child.kill('SIGKILL');
     const apiPid = Number(await readFile(readyFile, 'utf8').catch(() => '0'));
@@ -96,6 +99,16 @@ test('adapter failure hard-stops an engine that ignores graceful SIGTERM', async
   const result = await supervisedRun('setTimeout(() => process.exit(1), 200);');
   assert.equal(result.code, 1);
   assert(result.elapsed >= 200, 'an early startup error must not satisfy the adapter-failure test');
+  assert.match(result.stderr, /^voice_tts_child_exit role=adapter status=1$/m);
+});
+
+test('engine failures expose only a fixed role and numeric exit status', async () => {
+  const result = await supervisedRun('setInterval(() => {}, 100);', {}, {
+    engineSource: 'console.error("fixture speech text must not appear"); setTimeout(() => process.exit(27), 220);',
+  });
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /^voice_tts_child_exit role=engine status=27$/m);
+  assert.doesNotMatch(result.stderr, /fixture speech text/);
 });
 
 test('synthesis timeout hard-stops actual CPU work even when upstream ignores abort', async () => {
@@ -114,6 +127,7 @@ test('independent absolute deadline kills a wedged API and CPU-busy engine', asy
     engineSource: 'process.on("SIGTERM", () => {}); while (true) {}', verifyDeadline: true,
   });
   assert.equal(result.code, 1);
+  assert.match(result.stderr, /^voice_tts_child_exit role=deadline status=0$/m);
 });
 
 test('restart preserves the original absolute deadline rather than granting another trial', async () => {
