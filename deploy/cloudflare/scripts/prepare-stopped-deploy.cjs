@@ -6,7 +6,6 @@ const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const ts = require('typescript');
 
 const SOURCE_CONFIG_SHA256 = 'b60d174e9423b894f1ef00b3e1da1105bd33f8e7978e859ba0c114a1b2de915d';
 const CONFIG_DIR = path.resolve(__dirname, '..');
@@ -44,11 +43,46 @@ function verifyCheckout(repoRoot, expectedTree, ciCommit) {
   assert.ok(untracked.every(name => name === `deploy/cloudflare/${OUTPUT_NAME}`), 'Unexpected untracked source files');
 }
 
+// Minimal JSONC parser (comments and trailing commas) for the hash-pinned
+// Wrangler config. TypeScript 7 no longer exposes parseConfigFileTextToJson
+// through its JS API, so the config is parsed locally instead.
+function parseJsonc(text) {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\') { out += text[++i] ?? ''; }
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; out += ch; continue; }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out.replace(/,\s*([}\]])/g, '$1'));
+}
+
 function readSourceConfig(sourceText) {
   assert.equal(createHash('sha256').update(sourceText).digest('hex'), SOURCE_CONFIG_SHA256, 'Checked-in Wrangler config changed; review the source config before updating its expected hash');
-  const parsed = ts.parseConfigFileTextToJson('wrangler.jsonc', sourceText);
-  assert.equal(parsed.error, undefined, 'Invalid source JSONC');
-  return parsed.config;
+  let config;
+  try {
+    config = parseJsonc(sourceText);
+  } catch {
+    assert.fail('Invalid source JSONC');
+  }
+  return config;
 }
 
 function createStoppedConfig(sourceText, inputs) {
