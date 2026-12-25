@@ -41,12 +41,39 @@ jobs:
         run: docker build -f apps/voice/Dockerfile.tts -t voice-tts-test .
       - name: Record image layer size without starting another container
         run: node -e 'const {execFileSync}=require("node:child_process"); const image=JSON.parse(execFileSync("docker",["image","inspect","--format","{\"id\":\"{{.Id}}\",\"layerBytes\":{{.Size}}}","voice-tts-test"],{encoding:"utf8"})); console.log(JSON.stringify({sourceSha:process.env.GITHUB_SHA,image}));'
+      - name: Verify Node starts inside the synthesis image
+        run: |
+          if result=$(docker run --rm --network none --entrypoint /bin/bash voice-tts-test -c 'node --version' 2>&1); then
+            if [[ "$result" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              printf 'tts node startup: %s\n' "$result"
+            else
+              printf 'tts node startup failed: unexpected version output\n' >&2
+              exit 1
+            fi
+          else
+            status=$?
+            case "$result" in
+              *GLIBCXX_*|*CXXABI_*) reason=cxx-runtime-version ;;
+              *GLIBC_*) reason=glibc-version ;;
+              *'error while loading shared libraries'*) reason=missing-library ;;
+              *'command not found'*|*'No such file or directory'*) reason=executable-unavailable ;;
+              *) reason=unclassified ;;
+            esac
+            printf 'tts node startup failed: reason=%s status=%s\n' "$reason" "$status" >&2
+            exit "$status"
+          fi
       - name: Test real synthetic speech with no external network
         run: |
           deadline=$(node -e 'console.log(new Date(Date.now() + 5 * 60 * 1000).toISOString())')
           docker run -d --name voice-tts-test --network none -e "VOICE_DEADLINE=$deadline" voice-tts-test
           trap 'docker rm -f voice-tts-test >/dev/null 2>&1 || true' EXIT
           for attempt in $(seq 1 60); do
+            running=$(docker inspect --format '{{.State.Running}}' voice-tts-test)
+            if [ "$running" != true ]; then
+              docker inspect --format 'tts stopped: exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' voice-tts-test
+              docker logs voice-tts-test 2>&1 | grep -E '^voice_tts_child_exit role=(engine|adapter|deadline|unknown) status=[0-9]+$' || true
+              exit 1
+            fi
             if docker exec -e "VOICE_TEST_ATTEMPT=$attempt" -e "VOICE_TEST_SHA=$GITHUB_SHA" voice-tts-test node --input-type=module -e '
               import {readFileSync} from "node:fs";
               const numeric = value => /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
